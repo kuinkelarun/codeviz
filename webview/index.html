@@ -1,0 +1,883 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="__CSP__" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CodeVis — Code Map</title>
+
+  <!-- Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet" />
+  <!-- Cytoscape -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js"></script>
+  <!-- Cytoscape layout: cola (force-directed) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/webcola/3.4.0/cola.min.js"></script>
+  <script src="https://unpkg.com/cytoscape-cola@2.5.1/cytoscape-cola.js"></script>
+
+  <style>
+    /* ── Reset & Base ─────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:         #080c12;
+      --surface:    #0d1117;
+      --surface-2:  #161b22;
+      --border:     #21262d;
+      --border-2:   #30363d;
+      --text:       #e6edf3;
+      --text-muted: #8b949e;
+      --text-faint: #484f58;
+
+      --py:    #3b82f6;   /* python  = electric blue   */
+      --ts:    #06b6d4;   /* ts/tsx  = cyan            */
+      --js:    #f59e0b;   /* js/jsx  = amber           */
+      --edge:  #21262d;
+
+      --heat-0: #3b82f6;  /* cool – no recent changes */
+      --heat-1: #f97316;  /* warm – some changes      */
+      --heat-2: #ef4444;  /* hot  – just changed      */
+
+      --accent: #58a6ff;
+      --accent-dim: #1f6feb;
+
+      --panel-w: 280px;
+      --bar-h:   42px;
+
+      --radius: 6px;
+      --font-mono: 'JetBrains Mono', monospace;
+      --font-sans: 'Space Grotesk', system-ui, sans-serif;
+    }
+
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    /* ── Top Bar ──────────────────────────────────────────────── */
+    #topbar {
+      height: var(--bar-h);
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 16px;
+      flex-shrink: 0;
+      z-index: 50;
+    }
+
+    .logo {
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--accent);
+      letter-spacing: 0.05em;
+      user-select: none;
+    }
+
+    .logo span { color: var(--text-muted); font-weight: 400; }
+
+    .sep { width: 1px; height: 20px; background: var(--border-2); margin: 0 4px; }
+
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+    }
+
+    .dot {
+      width: 7px; height: 7px;
+      border-radius: 50%;
+      background: var(--text-faint);
+      transition: background 0.3s, box-shadow 0.3s;
+      flex-shrink: 0;
+    }
+    .dot.connecting { background: #f59e0b; box-shadow: 0 0 6px #f59e0b88; animation: pulse 1.2s infinite; }
+    .dot.connected  { background: #3fb950; box-shadow: 0 0 6px #3fb95088; }
+    .dot.error      { background: #f85149; box-shadow: 0 0 6px #f8514988; }
+
+    @keyframes pulse { 0%,100%{ opacity:1; } 50%{ opacity:0.4; } }
+
+    #stats {
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      margin-left: auto;
+    }
+
+    .topbar-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border-2);
+      border-radius: var(--radius);
+      color: var(--text-muted);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 4px 10px;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .topbar-btn:hover {
+      background: var(--border);
+      color: var(--text);
+      border-color: var(--accent-dim);
+    }
+
+    /* ── Main Layout ──────────────────────────────────────────── */
+    #layout {
+      display: flex;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    /* ── Graph Canvas ─────────────────────────────────────────── */
+    #cy-wrap {
+      display: flex;
+      flex-direction: column;
+    }
+
+    #cy {
+      flex: 1;
+      background: var(--bg);
+      background-image:
+        radial-gradient(circle at 20% 30%, #1f6feb0a 0%, transparent 50%),
+        radial-gradient(circle at 80% 70%, #3b82f60a 0%, transparent 50%);
+    }
+
+    /* ── Side Panel ───────────────────────────────────────────── */
+    #panel {
+      width: var(--panel-w);
+      background: var(--surface);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      flex-shrink: 0;
+      transition: width 0.2s ease;
+    }
+
+    #panel.hidden { width: 0; border: none; }
+
+    #panel-header {
+      padding: 14px 16px 10px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    #panel-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text);
+      font-family: var(--font-mono);
+    }
+
+    #panel-close {
+      background: none;
+      border: none;
+      color: var(--text-faint);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 3px;
+    }
+    #panel-close:hover { background: var(--border); color: var(--text); }
+
+    #panel-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 16px;
+      scrollbar-width: thin;
+      scrollbar-color: var(--border-2) transparent;
+    }
+
+    .field-label {
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--text-faint);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin-bottom: 4px;
+      margin-top: 14px;
+    }
+    .field-label:first-child { margin-top: 0; }
+
+    .field-value {
+      font-size: 12px;
+      font-family: var(--font-mono);
+      color: var(--text);
+      word-break: break-all;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      font-weight: 600;
+      letter-spacing: 0.05em;
+    }
+    .badge-py { background: #1e3a5f; color: var(--py); }
+    .badge-ts { background: #0c2a30; color: var(--ts); }
+    .badge-js { background: #2d1f07; color: var(--js); }
+
+    .heat-bar-wrap {
+      background: var(--surface-2);
+      border-radius: 4px;
+      height: 6px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .heat-bar-fill {
+      height: 100%;
+      border-radius: 4px;
+      transition: width 0.5s ease;
+    }
+
+    .fn-list {
+      margin-top: 4px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .fn-item {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text);
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .fn-name { color: var(--accent); flex-shrink: 0; }
+    .fn-args { color: var(--text-faint); font-size: 10px; }
+    .fn-line { color: var(--text-faint); font-size: 10px; margin-left: auto; }
+
+    .import-tag {
+      display: inline-block;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      padding: 2px 6px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      margin: 2px 2px 0 0;
+    }
+
+    /* ── Legend ───────────────────────────────────────────────── */
+    #legend {
+      position: absolute;
+      bottom: 16px;
+      left: 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 12px;
+      font-size: 10px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      pointer-events: none;
+      z-index: 20;
+    }
+
+    .leg-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 5px;
+    }
+    .leg-row:last-child { margin-bottom: 0; }
+
+    .leg-dot {
+      width: 10px; height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ── Toast ────────────────────────────────────────────────── */
+    #toast {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: var(--surface-2);
+      border: 1px solid var(--border-2);
+      border-radius: var(--radius);
+      padding: 8px 14px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text-muted);
+      z-index: 100;
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+      white-space: nowrap;
+    }
+    #toast.visible { opacity: 1; }
+
+    /* ── Empty State ──────────────────────────────────────────── */
+    #empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    #empty.hidden { display: none; }
+
+    .empty-icon { font-size: 36px; opacity: 0.3; }
+    .empty-title { font-size: 14px; font-weight: 600; color: var(--text-muted); }
+    .empty-sub   { font-size: 12px; font-family: var(--font-mono); color: var(--text-faint); }
+  </style>
+</head>
+<body>
+
+  <!-- Top Bar -->
+  <div id="topbar">
+    <div class="logo">CODE<span>VIS</span></div>
+    <div class="sep"></div>
+    <div class="status-pill">
+      <div class="dot connecting" id="conn-dot"></div>
+      <span id="conn-label">connecting…</span>
+    </div>
+    <div class="sep"></div>
+    <div id="stats" style="color:var(--text-faint)">—</div>
+    <button class="topbar-btn" onclick="fitGraph()">⊡ Fit</button>
+    <button class="topbar-btn" onclick="requestRefresh()">↺ Refresh</button>
+  </div>
+
+  <!-- Layout -->
+  <div id="layout">
+    <div id="cy-wrap" style="position:relative;flex:1;">
+      <div id="cy"></div>
+
+      <!-- Empty State -->
+      <div id="empty">
+        <div class="empty-icon">🔭</div>
+        <div class="empty-title">Waiting for workspace data…</div>
+        <div class="empty-sub">Make sure the CodeVis server is running</div>
+      </div>
+
+      <!-- Legend -->
+      <div id="legend">
+        <div class="leg-row"><div class="leg-dot" style="background:var(--py)"></div> Python</div>
+        <div class="leg-row"><div class="leg-dot" style="background:var(--ts)"></div> TypeScript</div>
+        <div class="leg-row"><div class="leg-dot" style="background:var(--js)"></div> JavaScript</div>
+        <div class="leg-row"><div class="leg-dot" style="background:var(--heat-2)"></div> Hot (≤2 min)</div>
+        <div class="leg-row"><div class="leg-dot" style="background:var(--heat-1)"></div> Warm (≤10 min)</div>
+      </div>
+
+      <!-- Toast -->
+      <div id="toast"></div>
+    </div>
+
+    <!-- Side Panel -->
+    <div id="panel" class="hidden">
+      <div id="panel-header">
+        <span id="panel-title">File Info</span>
+        <button id="panel-close" onclick="closePanel()">✕</button>
+      </div>
+      <div id="panel-body"></div>
+    </div>
+  </div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════════════════════
+// Config
+// ═══════════════════════════════════════════════════════════════════════════════
+let WS_PORT = __WS_PORT__;
+const WS_URL  = `ws://localhost:${WS_PORT}`;
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Helpers
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let toastTimer = null;
+function showToast(msg, duration = 2500) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('visible');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('visible'), duration);
+}
+
+function setStatus(state, label) {
+  const dot = document.getElementById('conn-dot');
+  dot.className = 'dot ' + state;
+  document.getElementById('conn-label').textContent = label;
+}
+
+function langColor(lang) {
+  if (lang === 'python')     return '#3b82f6';
+  if (lang === 'typescript') return '#06b6d4';
+  return '#f59e0b';
+}
+
+function heatColor(heat) {
+  // heat: 0 = cold, 1 = just modified
+  if (heat > 0.8) return '#ef4444';
+  if (heat > 0.3) return '#f97316';
+  return null; // use lang color
+}
+
+function heatBg(heat) {
+  if (heat > 0.8) return '#2d0f0f';
+  if (heat > 0.3) return '#2d1a07';
+  return null;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Cytoscape Init
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let cy = null;
+
+function initCy() {
+  cy = cytoscape({
+    container: document.getElementById('cy'),
+    elements: [],
+    style: [
+      {
+        selector: 'node',
+        style: {
+          'background-color':   'data(color)',
+          'background-opacity': 0.15,
+          'border-color':       'data(color)',
+          'border-width':       1.5,
+          'label':              'data(label)',
+          'color':              '#e6edf3',
+          'font-size':          11,
+          'font-family':        "'JetBrains Mono', monospace",
+          'text-valign':        'bottom',
+          'text-halign':        'center',
+          'text-margin-y':      6,
+          'text-max-width':     120,
+          'text-wrap':          'ellipsis',
+          'width':              'data(size)',
+          'height':             'data(size)',
+          'shape':              'ellipse',
+          'transition-property': 'background-color, border-color, border-width, background-opacity, opacity',
+          'transition-duration':  '0.25s',
+        },
+      },
+      {
+        selector: 'node.hot',
+        style: {
+          'background-opacity': 0.25,
+          'border-width':       2.5,
+          'shadow-blur':        20,
+          'shadow-color':       'data(color)',
+          'shadow-opacity':     0.6,
+        },
+      },
+      {
+        selector: 'node:selected',
+        style: {
+          'background-opacity': 0.35,
+          'border-width':       2.5,
+          'border-color':       '#58a6ff',
+          'color':              '#ffffff',
+        },
+      },
+      {
+        selector: 'node.dimmed',
+        style: { 'opacity': 0.15 },
+      },
+      {
+        selector: 'edge',
+        style: {
+          'width':              1.2,
+          'line-color':         '#21262d',
+          'target-arrow-color': '#30363d',
+          'target-arrow-shape': 'triangle',
+          'arrow-scale':        0.7,
+          'curve-style':        'bezier',
+          'opacity':            0.7,
+          'transition-property': 'opacity, line-color',
+          'transition-duration':  '0.25s',
+        },
+      },
+      {
+        selector: 'edge.highlighted',
+        style: {
+          'line-color':         '#58a6ff',
+          'target-arrow-color': '#58a6ff',
+          'width':              2,
+          'opacity':            1,
+        },
+      },
+      {
+        selector: 'edge.dimmed',
+        style: { 'opacity': 0.05 },
+      },
+    ],
+    layout: { name: 'preset' },
+    wheelSensitivity: 0.3,
+    minZoom: 0.1,
+    maxZoom: 4,
+  });
+
+  // ── Node click → show panel & highlight blast radius ──────────────────────
+  cy.on('tap', 'node', (evt) => {
+    const node = evt.target;
+    showPanel(node.data());
+    highlightBlastRadius(node);
+  });
+
+  // ── Background tap → reset ─────────────────────────────────────────────────
+  cy.on('tap', (evt) => {
+    if (evt.target === cy) {
+      clearHighlight();
+      closePanel();
+    }
+  });
+
+  // ── Edge hover → tooltip ───────────────────────────────────────────────────
+  cy.on('mouseover', 'edge', (evt) => {
+    const e = evt.target;
+    showToast(`${e.data('source')}  →imports→  ${e.data('target')}`, 3000);
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Graph Rendering
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let lastGraph = null;
+
+function applyGraph(graph) {
+  lastGraph = graph;
+  const { nodes, edges, meta } = graph;
+
+  if (!nodes || nodes.length === 0) {
+    document.getElementById('empty').classList.remove('hidden');
+    document.getElementById('stats').textContent = '0 files';
+    return;
+  }
+  document.getElementById('empty').classList.add('hidden');
+
+  // Update stats
+  const ts = new Date(meta.timestamp * 1000).toLocaleTimeString();
+  document.getElementById('stats').textContent =
+    `${meta.file_count} files · ${meta.edge_count} edges · ${ts}`;
+
+  // Build elements
+  const elems = [];
+
+  for (const n of nodes) {
+    const color = heatColor(n.heat) ?? langColor(n.lang);
+    const bgOverride = heatBg(n.heat);
+    const fnCount = n.functions?.length ?? 0;
+    const size = Math.max(28, Math.min(60, 28 + fnCount * 3));
+
+    elems.push({
+      group: 'nodes',
+      data: {
+        id:       n.id,
+        label:    n.label,
+        path:     n.path,
+        lang:     n.lang,
+        heat:     n.heat,
+        color:    color,
+        bgColor:  bgOverride ?? '#0d1117',
+        size:     size,
+        functions: n.functions,
+        imports:   n.imports,
+        parse_error: n.parse_error,
+        mtime:    n.mtime,
+      },
+    });
+  }
+
+  for (const e of edges) {
+    elems.push({
+      group: 'edges',
+      data: {
+        id:     e.id,
+        source: e.source,
+        target: e.target,
+        label:  e.label,
+      },
+    });
+  }
+
+  // Diff update: remove deleted, add new, update changed
+  const existingIds = new Set(cy.elements().map(el => el.id()));
+  const newIds      = new Set(elems.map(el => el.data.id));
+
+  // Remove stale
+  cy.elements().forEach(el => {
+    if (!newIds.has(el.id())) el.remove();
+  });
+
+  // Add / update
+  const toAdd = [];
+  for (const elem of elems) {
+    const existing = cy.getElementById(elem.data.id);
+    if (existing.length) {
+      existing.data(elem.data);
+      // Update hot class
+      if (elem.data.heat > 0.3) existing.addClass('hot');
+      else                       existing.removeClass('hot');
+    } else {
+      toAdd.push(elem);
+    }
+  }
+
+  if (toAdd.length > 0) {
+    cy.add(toAdd);
+    toAdd.forEach(el => {
+      const node = cy.getElementById(el.data.id);
+      if (node.isNode() && el.data.heat > 0.3) node.addClass('hot');
+    });
+    runLayout();
+  }
+
+  showToast(`Updated — ${nodes.length} files, ${edges.length} edges`);
+}
+
+// ── Layout ─────────────────────────────────────────────────────────────────────
+
+function runLayout() {
+  let layoutConfig;
+
+  // Try cola (force-directed, prettier), fall back to cose
+  try {
+    layoutConfig = {
+      name: 'cola',
+      animate: true,
+      animationDuration: 600,
+      randomize: false,
+      maxSimulationTime: 2000,
+      nodeSpacing: 20,
+      edgeLength: 180,
+      fit: true,
+      padding: 40,
+    };
+    cy.layout(layoutConfig).run();
+  } catch {
+    cy.layout({
+      name: 'cose',
+      animate: true,
+      animationDuration: 600,
+      nodeRepulsion: () => 12000,
+      idealEdgeLength: () => 160,
+      fit: true,
+      padding: 40,
+    }).run();
+  }
+}
+
+function fitGraph() {
+  cy?.fit(undefined, 40);
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Blast Radius Highlighting
+// ═══════════════════════════════════════════════════════════════════════════════
+
+function highlightBlastRadius(node) {
+  const nodeId = node.id();
+
+  // Find all neighbors (connected nodes + their edges)
+  const neighborhood = node.closedNeighborhood();
+
+  cy.elements().addClass('dimmed');
+  cy.elements().removeClass('highlighted');
+
+  neighborhood.removeClass('dimmed');
+  neighborhood.edges().addClass('highlighted');
+  node.removeClass('dimmed');
+}
+
+function clearHighlight() {
+  cy?.elements().removeClass('dimmed highlighted');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Side Panel
+// ═══════════════════════════════════════════════════════════════════════════════
+
+function showPanel(data) {
+  const panel = document.getElementById('panel');
+  const body  = document.getElementById('panel-body');
+  document.getElementById('panel-title').textContent = data.label;
+  panel.classList.remove('hidden');
+
+  const langBadge = `<span class="badge badge-${data.lang === 'python' ? 'py' : data.lang === 'typescript' ? 'ts' : 'js'}">${data.lang ?? 'unknown'}</span>`;
+
+  const heatPct = Math.round((data.heat ?? 0) * 100);
+  const heatColour = data.heat > 0.8 ? '#ef4444' : data.heat > 0.3 ? '#f97316' : '#3b82f6';
+  const heatLabel = data.heat > 0.8 ? '🔥 Hot' : data.heat > 0.3 ? '🟠 Warm' : '🔵 Cold';
+
+  const mtime = data.mtime ? new Date(data.mtime * 1000).toLocaleString() : '—';
+
+  const fns = (data.functions ?? []);
+  const fnHtml = fns.length === 0
+    ? '<div style="color:var(--text-faint);font-size:11px;font-family:var(--font-mono)">No functions detected</div>'
+    : fns.map(f => `
+        <div class="fn-item">
+          <span class="fn-name">${escHtml(f.name)}</span>
+          <span class="fn-args">(${(f.args ?? []).join(', ')})</span>
+          <span class="fn-line">L${f.lineno}</span>
+        </div>`).join('');
+
+  const imps = (data.imports ?? []);
+  const impHtml = imps.length === 0
+    ? '<div style="color:var(--text-faint);font-size:11px;font-family:var(--font-mono)">None</div>'
+    : imps.map(i => `<span class="import-tag">${escHtml(i)}</span>`).join('');
+
+  const errorHtml = data.parse_error
+    ? `<div class="field-label">Parse Warning</div>
+       <div class="field-value" style="color:#f59e0b;font-size:11px">${escHtml(data.parse_error)}</div>`
+    : '';
+
+  body.innerHTML = `
+    <div class="field-label">Language</div>
+    <div class="field-value">${langBadge}</div>
+
+    <div class="field-label">Path</div>
+    <div class="field-value" style="color:var(--text-muted);font-size:10px">${escHtml(data.path)}</div>
+
+    <div class="field-label">Heat — ${heatLabel}</div>
+    <div class="heat-bar-wrap">
+      <div class="heat-bar-fill" style="width:${heatPct}%;background:${heatColour}"></div>
+    </div>
+
+    <div class="field-label" style="margin-top:10px">Last Modified</div>
+    <div class="field-value" style="font-size:10px">${mtime}</div>
+
+    ${errorHtml}
+
+    <div class="field-label" style="margin-top:14px">Functions (${fns.length})</div>
+    <div class="fn-list">${fnHtml}</div>
+
+    <div class="field-label" style="margin-top:14px">Imports (${imps.length})</div>
+    <div>${impHtml}</div>
+  `;
+}
+
+function closePanel() {
+  document.getElementById('panel').classList.add('hidden');
+  clearHighlight();
+}
+
+function escHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// WebSocket
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let ws = null;
+let reconnectTimer = null;
+let reconnectDelay = 1000;
+
+function connect() {
+  setStatus('connecting', 'connecting…');
+  try {
+    ws = new WebSocket(WS_URL);
+  } catch (e) {
+    scheduleReconnect();
+    return;
+  }
+
+  ws.onopen = () => {
+    setStatus('connected', 'connected');
+    reconnectDelay = 1000;
+    clearTimeout(reconnectTimer);
+    showToast('Connected to CodeVis server');
+  };
+
+  ws.onmessage = (evt) => {
+    let msg;
+    try { msg = JSON.parse(evt.data); } catch { return; }
+
+    if (msg.type === 'graph_update') {
+      applyGraph(msg.data);
+    } else if (msg.type === 'error') {
+      showToast(`Server error: ${msg.message}`, 4000);
+    }
+  };
+
+  ws.onclose = () => {
+    setStatus('connecting', 'reconnecting…');
+    scheduleReconnect();
+  };
+
+  ws.onerror = () => {
+    setStatus('error', 'connection error');
+    ws?.close();
+  };
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => {
+    reconnectDelay = Math.min(reconnectDelay * 1.5, 10000);
+    connect();
+  }, reconnectDelay);
+}
+
+function requestRefresh() {
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'refresh' }));
+    showToast('Refresh requested…');
+  } else {
+    showToast('Not connected to server');
+  }
+}
+
+// VS Code extension message bridge
+if (typeof acquireVsCodeApi !== 'undefined') {
+  const vscode = acquireVsCodeApi();
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (msg.type === 'server_info') {
+      // Reconnect to new port
+      ws?.close();
+      WS_PORT = msg.port;
+      connect();
+    }
+    if (msg.type === 'refresh') {
+      requestRefresh();
+    }
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Init
+// ═══════════════════════════════════════════════════════════════════════════════
+
+initCy();
+connect();
+</script>
+</body>
+</html>

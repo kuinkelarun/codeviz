@@ -1,0 +1,74 @@
+{
+  "name": "codevis",
+  "displayName": "CodeVis — AI Code Map",
+  "description": "Real-time interactive dependency graph for AI-generated codebases. Visualize file structure, imports, and function calls as you code.",
+  "version": "0.1.0",
+  "publisher": "codevis",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": ["ai", "vibe coding", "dependency graph", "ast", "visualization"],
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "codevis.openMap",
+        "title": "CodeVis: Open Code Map",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "codevis.refreshMap",
+        "title": "CodeVis: Force Refresh"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "codevis.openMap",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "CodeVis",
+      "properties": {
+        "codevis.pythonPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to Python 3 executable. Leave empty to auto-detect (python3 / python)."
+        },
+        "codevis.port": {
+          "type": "number",
+          "default": 0,
+          "description": "WebSocket port for the parser server. 0 = auto-assign a free port."
+        },
+        "codevis.heatMapMinutes": {
+          "type": "number",
+          "default": 10,
+          "description": "How many minutes back to consider a file 'hot' (recently modified by AI)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run build",
+    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --platform=node --minify",
+    "dev": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --platform=node --sourcemap --watch",
+    "lint": "eslint src --ext .ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "@typescript-eslint/eslint-plugin": "^7.0.0",
+    "@typescript-eslint/parser": "^7.0.0",
+    "esbuild": "^0.20.0",
+    "eslint": "^8.0.0",
+    "typescript": "^5.3.0"
+  }
+}
