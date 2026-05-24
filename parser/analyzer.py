@@ -302,6 +302,172 @@ def _resolve_import(
     return None  # external package — ignore
 
 
+# ── Variable Tracer ───────────────────────────────────────────────────────────
+
+class _VarFinder(ast.NodeVisitor):
+    """Finds all usages of a target variable name in a Python AST."""
+    def __init__(self, target: str):
+        self.target = target
+        self.usages: list[dict] = []
+        self._func_stack: list[tuple[str, int]] = []  # (name, lineno)
+
+    def visit_FunctionDef(self, node):
+        # Check if variable is a parameter
+        for arg in node.args.args:
+            if arg.arg == self.target:
+                self.usages.append({
+                    "function": node.name,
+                    "lineno": arg.lineno,
+                    "context": "param",
+                })
+        self._func_stack.append((node.name, node.lineno))
+        self.generic_visit(node)
+        self._func_stack.pop()
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_Assign(self, node):
+        for tgt in node.targets:
+            if isinstance(tgt, ast.Name) and tgt.id == self.target:
+                func = self._func_stack[-1][0] if self._func_stack else "<module>"
+                self.usages.append({
+                    "function": func,
+                    "lineno": tgt.lineno,
+                    "context": "assign",
+                })
+        self.generic_visit(node)
+
+    def visit_AnnAssign(self, node):
+        if isinstance(node.target, ast.Name) and node.target.id == self.target:
+            func = self._func_stack[-1][0] if self._func_stack else "<module>"
+            self.usages.append({
+                "function": func,
+                "lineno": node.target.lineno,
+                "context": "assign",
+            })
+        self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if node.id == self.target and isinstance(node.ctx, ast.Load):
+            func = self._func_stack[-1][0] if self._func_stack else "<module>"
+            # Avoid duplicating entries already recorded as param/assign
+            self.usages.append({
+                "function": func,
+                "lineno": node.lineno,
+                "context": "use",
+            })
+        self.generic_visit(node)
+
+
+def _find_variable_python(filepath: Path, variable: str) -> list[dict]:
+    try:
+        source = filepath.read_text(encoding="utf-8", errors="replace")
+        tree = ast.parse(source, filename=str(filepath))
+    except Exception:
+        return []
+    finder = _VarFinder(variable)
+    finder.visit(tree)
+    # Deduplicate: keep only the most specific context per (function, lineno)
+    seen: dict[tuple, str] = {}  # (func, lineno) -> context
+    priority = {"param": 0, "assign": 1, "use": 2}
+    for u in finder.usages:
+        key = (u["function"], u["lineno"])
+        existing = seen.get(key)
+        if existing is None or priority[u["context"]] < priority[existing]:
+            seen[key] = u["context"]
+    result = [{"function": k[0], "lineno": k[1], "context": v} for k, v in seen.items()]
+    return sorted(result, key=lambda x: x["lineno"])
+
+
+def _build_func_ranges(functions: list[dict], total_lines: int) -> list[tuple[int, int, str]]:
+    """Return [(start_line, end_line, func_name), ...] sorted by start."""
+    if not functions:
+        return []
+    sorted_fns = sorted(functions, key=lambda f: f["lineno"])
+    ranges = []
+    for i, fn in enumerate(sorted_fns):
+        start = fn["lineno"]
+        end = sorted_fns[i + 1]["lineno"] - 1 if i + 1 < len(sorted_fns) else total_lines
+        ranges.append((start, end, fn["name"]))
+    return ranges
+
+
+def _find_variable_js_ts(filepath: Path, variable: str, functions: list[dict]) -> list[dict]:
+    try:
+        source = filepath.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return []
+    lines = source.splitlines()
+    total = len(lines)
+    func_ranges = _build_func_ranges(functions, total)
+    pattern = re.compile(r'\b' + re.escape(variable) + r'\b')
+    usages = []
+    seen_lines: set[int] = set()
+    for lineno_0, line in enumerate(lines):
+        lineno = lineno_0 + 1
+        if not pattern.search(line):
+            continue
+        if lineno in seen_lines:
+            continue
+        seen_lines.add(lineno)
+        # Determine enclosing function
+        func_name = "<module>"
+        for start, end, name in func_ranges:
+            if start <= lineno <= end:
+                func_name = name
+                break
+        # Rough context detection
+        stripped = line.strip()
+        if re.match(r'(const|let|var)\s+' + re.escape(variable) + r'\b', stripped):
+            context = "assign"
+        elif re.match(r'function\s+\S+\s*\([^)]*\b' + re.escape(variable) + r'\b', stripped):
+            context = "param"
+        elif re.search(r'\b' + re.escape(variable) + r'\s*=', stripped):
+            context = "assign"
+        else:
+            context = "use"
+        usages.append({"function": func_name, "lineno": lineno, "context": context})
+    return usages
+
+
+def trace_variable(directory: str, variable_name: str) -> dict:
+    """Find all usages of variable_name across the workspace.
+
+    Returns:
+        {
+          "variable": str,
+          "nodes": [node_id, ...],
+          "usages": { node_id: [{ "function", "lineno", "context" }, ...] }
+        }
+    """
+    root = Path(directory).resolve()
+    nodes_hit: list[str] = []
+    usages_map: dict[str, list[dict]] = {}
+
+    for dirpath, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in IGNORE_DIRS and not d.startswith(".")]
+        for fname in files:
+            fp = Path(dirpath) / fname
+            if fp.suffix not in PYTHON_EXTS | JS_EXTS:
+                continue
+            node_id = fp.relative_to(root).as_posix()
+            if fp.suffix in PYTHON_EXTS:
+                hits = _find_variable_python(fp, variable_name)
+            else:
+                parsed = parse_js_ts(fp)
+                fns = parsed["functions"] if parsed else []
+                hits = _find_variable_js_ts(fp, variable_name, fns)
+            if hits:
+                nodes_hit.append(node_id)
+                usages_map[node_id] = hits
+
+    return {
+        "variable": variable_name,
+        "nodes": nodes_hit,
+        "usages": usages_map,
+    }
+
+
 # ── CLI entry point ───────────────────────────────────────────────────────────
 
 if __name__ == "__main__":

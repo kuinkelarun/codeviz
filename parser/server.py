@@ -31,7 +31,7 @@ except ImportError:
     print("ERROR: watchdog not installed. Run: pip install websockets watchdog", flush=True)
     sys.exit(1)
 
-from analyzer import analyze_directory
+from analyzer import analyze_directory, trace_variable
 
 # ── State ──────────────────────────────────────────────────────────────────────
 
@@ -100,6 +100,11 @@ async def handler(websocket):
                 msg = json.loads(raw)
                 if msg.get("type") == "refresh":
                     await reparse_and_broadcast()
+                elif msg.get("type") == "trace_variable":
+                    variable = msg.get("variable", "").strip()
+                    if variable:
+                        result = trace_variable(workspace_dir, variable)
+                        await websocket.send(json.dumps({"type": "trace_result", **result}))
             except json.JSONDecodeError:
                 pass
     except websockets.exceptions.ConnectionClosed:

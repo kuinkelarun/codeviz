@@ -39,6 +39,8 @@
 
       --accent: #58a6ff;
       --accent-dim: #1f6feb;
+      --trace: #a855f7;
+      --trace-dim: #6b21a8;
 
       --panel-w: 280px;
       --bar-h:   42px;
@@ -129,6 +131,84 @@
       color: var(--text);
       border-color: var(--accent-dim);
     }
+
+    /* ── Trace Controls ───────────────────────────────────────────── */
+    #trace-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: 8px;
+    }
+
+    #trace-input {
+      background: var(--surface-2);
+      border: 1px solid var(--border-2);
+      border-radius: var(--radius);
+      color: var(--text);
+      font-size: 11px;
+      font-family: var(--font-mono);
+      padding: 4px 9px;
+      width: 148px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    #trace-input::placeholder { color: var(--text-faint); }
+    #trace-input:focus { border-color: var(--trace); }
+
+    .topbar-btn.trace-btn {
+      border-color: var(--trace-dim);
+      color: var(--trace);
+    }
+    .topbar-btn.trace-btn:hover {
+      background: #2d1047;
+      border-color: var(--trace);
+      color: #d8b4fe;
+    }
+
+    #trace-pill {
+      display: none;
+      align-items: center;
+      gap: 6px;
+      background: #2d1047;
+      border: 1px solid var(--trace);
+      border-radius: 20px;
+      padding: 3px 10px 3px 10px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: #d8b4fe;
+    }
+    #trace-pill.active { display: flex; }
+
+    #trace-pill-label { font-weight: 600; }
+
+    #trace-pill-clear {
+      background: none;
+      border: none;
+      color: #a855f7;
+      cursor: pointer;
+      font-size: 13px;
+      padding: 0 0 0 2px;
+      line-height: 1;
+    }
+    #trace-pill-clear:hover { color: #d8b4fe; }
+
+    /* ── Trace side panel section ─────────────────────────────────── */
+    .trace-usage-item {
+      background: #1a0a2e;
+      border: 1px solid var(--trace-dim);
+      border-radius: 4px;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-family: var(--font-mono);
+      color: var(--text);
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      margin-top: 2px;
+    }
+    .trace-fn   { color: #c084fc; flex-shrink: 0; }
+    .trace-ctx  { color: var(--text-faint); font-size: 10px; }
+    .trace-line { color: var(--text-faint); font-size: 10px; margin-left: auto; }
 
     /* ── Main Layout ──────────────────────────────────────────── */
     #layout {
@@ -365,6 +445,19 @@
     <div id="stats" style="color:var(--text-faint)">—</div>
     <button class="topbar-btn" onclick="fitGraph()">⊡ Fit</button>
     <button class="topbar-btn" onclick="requestRefresh()">↺ Refresh</button>
+
+    <div class="sep"></div>
+
+    <!-- Trace controls -->
+    <div id="trace-wrap">
+      <input id="trace-input" type="text" placeholder="trace variable…"
+             onkeydown="if(event.key==='Enter') doTrace()" />
+      <button class="topbar-btn trace-btn" onclick="doTrace()">⬡ Trace</button>
+    </div>
+    <div id="trace-pill">
+      <span id="trace-pill-label"></span>
+      <button id="trace-pill-clear" onclick="clearTrace()" title="Clear trace">✕</button>
+    </div>
   </div>
 
   <!-- Layout -->
@@ -530,6 +623,39 @@ function initCy() {
       {
         selector: 'edge.dimmed',
         style: { 'opacity': 0.05 },
+      },
+      // ── Trace styles ──────────────────────────────────────────────
+      {
+        selector: 'node.trace-node',
+        style: {
+          'border-color':       '#a855f7',
+          'border-width':       3,
+          'background-color':   '#a855f7',
+          'background-opacity': 0.2,
+          'shadow-blur':        20,
+          'shadow-color':       '#a855f7',
+          'shadow-opacity':     0.7,
+          'color':              '#ffffff',
+        },
+      },
+      {
+        selector: 'edge.trace-edge',
+        style: {
+          'line-color':         '#a855f7',
+          'target-arrow-color': '#a855f7',
+          'width':              3,
+          'opacity':            1,
+          'line-style':         'dashed',
+          'line-dash-pattern':  [8, 4],
+        },
+      },
+      {
+        selector: 'node.trace-dimmed',
+        style: { 'opacity': 0.12 },
+      },
+      {
+        selector: 'edge.trace-dimmed',
+        style: { 'opacity': 0.04 },
       },
     ],
     layout: { name: 'preset' },
@@ -716,6 +842,85 @@ function clearHighlight() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Variable Tracer
+// ═══════════════════════════════════════════════════════════════════════════════
+
+let currentTrace = null;
+
+function doTrace() {
+  const input = document.getElementById('trace-input');
+  const variable = input.value.trim();
+  if (!variable) return;
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: 'trace_variable', variable }));
+    showToast(`Tracing "${variable}"…`);
+  } else {
+    showToast('Not connected to server');
+  }
+}
+
+function applyTrace(result) {
+  currentTrace = result;
+  const traceSet = new Set(result.nodes);
+
+  // Reset any prior trace classes
+  cy.elements().removeClass('trace-node trace-edge trace-dimmed');
+
+  if (traceSet.size === 0) {
+    showToast(`No usages of "${result.variable}" found`);
+    return;
+  }
+
+  // Dim everything, then un-dim and highlight matches
+  cy.nodes().forEach(n => {
+    if (traceSet.has(n.id())) {
+      n.addClass('trace-node');
+    } else {
+      n.addClass('trace-dimmed');
+    }
+  });
+
+  cy.edges().forEach(e => {
+    if (traceSet.has(e.data('source')) && traceSet.has(e.data('target'))) {
+      e.addClass('trace-edge');
+    } else {
+      e.addClass('trace-dimmed');
+    }
+  });
+
+  // Show pill, hide input
+  document.getElementById('trace-wrap').style.display = 'none';
+  const pill = document.getElementById('trace-pill');
+  pill.classList.add('active');
+  document.getElementById('trace-pill-label').textContent =
+    `⬡ ${result.variable}  ·  ${traceSet.size} file${traceSet.size !== 1 ? 's' : ''}`;
+
+  showToast(`Traced "${result.variable}" — ${traceSet.size} file(s) found`);
+
+  // Refresh panel if a node is already selected
+  if (cy) {
+    const selected = cy.$('node:selected');
+    if (selected.length) showPanel(selected[0].data());
+  }
+}
+
+function clearTrace() {
+  currentTrace = null;
+  cy?.elements().removeClass('trace-node trace-edge trace-dimmed');
+
+  // Restore input, hide pill
+  document.getElementById('trace-wrap').style.display = 'flex';
+  document.getElementById('trace-pill').classList.remove('active');
+  document.getElementById('trace-input').value = '';
+
+  // Refresh panel if open
+  if (cy) {
+    const selected = cy.$('node:selected');
+    if (selected.length) showPanel(selected[0].data());
+  }
+}
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Side Panel
 // ═══════════════════════════════════════════════════════════════════════════════
 
@@ -753,6 +958,24 @@ function showPanel(data) {
        <div class="field-value" style="color:#f59e0b;font-size:11px">${escHtml(data.parse_error)}</div>`
     : '';
 
+  // Trace usages for this node
+  let traceHtml = '';
+  if (currentTrace && currentTrace.usages[data.id]) {
+    const usages = currentTrace.usages[data.id];
+    const ctxLabel = { param: 'param', assign: '←', use: 'ref' };
+    const rows = usages.map(u => `
+      <div class="trace-usage-item">
+        <span class="trace-fn">${escHtml(u.function)}</span>
+        <span class="trace-ctx">${ctxLabel[u.context] ?? u.context}</span>
+        <span class="trace-line">L${u.lineno}</span>
+      </div>`).join('');
+    traceHtml = `
+      <div class="field-label" style="margin-top:14px;color:#c084fc">
+        ⬡ Trace — ${escHtml(currentTrace.variable)} (${usages.length})
+      </div>
+      ${rows}`;
+  }
+
   body.innerHTML = `
     <div class="field-label">Language</div>
     <div class="field-value">${langBadge}</div>
@@ -769,6 +992,7 @@ function showPanel(data) {
     <div class="field-value" style="font-size:10px">${mtime}</div>
 
     ${errorHtml}
+    ${traceHtml}
 
     <div class="field-label" style="margin-top:14px">Functions (${fns.length})</div>
     <div class="fn-list">${fnHtml}</div>
@@ -822,6 +1046,8 @@ function connect() {
 
     if (msg.type === 'graph_update') {
       applyGraph(msg.data);
+    } else if (msg.type === 'trace_result') {
+      applyTrace(msg);
     } else if (msg.type === 'error') {
       showToast(`Server error: ${msg.message}`, 4000);
     }
