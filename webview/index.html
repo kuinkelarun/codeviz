@@ -664,17 +664,19 @@ function initCy() {
     maxZoom: 4,
   });
 
-  // ── Node click → show panel & highlight blast radius ──────────────────────
+  // ── Node click → show panel; blast radius only when no trace is active ──────
   cy.on('tap', 'node', (evt) => {
     const node = evt.target;
     showPanel(node.data());
-    highlightBlastRadius(node);
+    if (!currentTrace) {
+      highlightBlastRadius(node);
+    }
   });
 
-  // ── Background tap → reset ─────────────────────────────────────────────────
+  // ── Background tap → close panel; clear blast radius (not trace) ───────────
   cy.on('tap', (evt) => {
     if (evt.target === cy) {
-      clearHighlight();
+      if (!currentTrace) clearHighlight();
       closePanel();
     }
   });
@@ -780,6 +782,9 @@ function applyGraph(graph) {
     runLayout();
   }
 
+  // Reapply trace overlay if one is active — graph update clears classes on new nodes
+  if (currentTrace) applyTraceClasses();
+
   showToast(`Updated — ${nodes.length} files, ${edges.length} edges`);
 }
 
@@ -859,34 +864,38 @@ function doTrace() {
   }
 }
 
-function applyTrace(result) {
-  currentTrace = result;
-  const traceSet = new Set(result.nodes);
+function applyTraceClasses() {
+  if (!currentTrace) return;
+  const traceSet = new Set(currentTrace.nodes);
+  cy.nodes().forEach(n => {
+    if (traceSet.has(n.id())) {
+      n.removeClass('trace-dimmed').addClass('trace-node');
+    } else {
+      n.removeClass('trace-node').addClass('trace-dimmed');
+    }
+  });
+  cy.edges().forEach(e => {
+    if (traceSet.has(e.data('source')) && traceSet.has(e.data('target'))) {
+      e.removeClass('trace-dimmed').addClass('trace-edge');
+    } else {
+      e.removeClass('trace-edge').addClass('trace-dimmed');
+    }
+  });
+}
 
-  // Reset any prior trace classes
+function applyTrace(result) {
+  // Reset any prior trace classes before deciding whether to activate
   cy.elements().removeClass('trace-node trace-edge trace-dimmed');
 
-  if (traceSet.size === 0) {
+  if (!result.nodes || result.nodes.length === 0) {
+    // Don't set currentTrace — keep it null so blast radius still works
+    currentTrace = null;
     showToast(`No usages of "${result.variable}" found`);
     return;
   }
 
-  // Dim everything, then un-dim and highlight matches
-  cy.nodes().forEach(n => {
-    if (traceSet.has(n.id())) {
-      n.addClass('trace-node');
-    } else {
-      n.addClass('trace-dimmed');
-    }
-  });
-
-  cy.edges().forEach(e => {
-    if (traceSet.has(e.data('source')) && traceSet.has(e.data('target'))) {
-      e.addClass('trace-edge');
-    } else {
-      e.addClass('trace-dimmed');
-    }
-  });
+  currentTrace = result;
+  applyTraceClasses();
 
   // Show pill, hide input
   document.getElementById('trace-wrap').style.display = 'none';
@@ -977,7 +986,9 @@ function showPanel(data) {
   }
 
   body.innerHTML = `
-    <div class="field-label">Language</div>
+    ${traceHtml}
+
+    <div class="field-label" ${traceHtml ? 'style="margin-top:14px"' : ''}>Language</div>
     <div class="field-value">${langBadge}</div>
 
     <div class="field-label">Path</div>
@@ -992,7 +1003,6 @@ function showPanel(data) {
     <div class="field-value" style="font-size:10px">${mtime}</div>
 
     ${errorHtml}
-    ${traceHtml}
 
     <div class="field-label" style="margin-top:14px">Functions (${fns.length})</div>
     <div class="fn-list">${fnHtml}</div>

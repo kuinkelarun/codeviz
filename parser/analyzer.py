@@ -422,7 +422,8 @@ def _find_variable_js_ts(filepath: Path, variable: str, functions: list[dict]) -
             context = "assign"
         elif re.match(r'function\s+\S+\s*\([^)]*\b' + re.escape(variable) + r'\b', stripped):
             context = "param"
-        elif re.search(r'\b' + re.escape(variable) + r'\s*=', stripped):
+        elif re.search(r'\b' + re.escape(variable) + r'\s*=[^=>]', stripped):
+            # [^=>] excludes == (equality) and => (arrow function)
             context = "assign"
         else:
             context = "use"
